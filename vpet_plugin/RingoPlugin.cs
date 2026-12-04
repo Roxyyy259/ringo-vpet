@@ -110,7 +110,12 @@ public sealed class RingoPlugin : MainPlugin
                 var dx = root.TryGetProperty("dx", out var x) ? x.GetDouble() : 0;
                 var dy = root.TryGetProperty("dy", out var y) ? y.GetDouble() : 0;
                 var result = MW.Dispatcher.Invoke(() => Execute(command, dx, dy));
-                await output.WriteLineAsync(JsonSerializer.Serialize(new { command, ok = result.ok, error = result.error }));
+                var state = MW.Dispatcher.Invoke(() => new {
+                    visible = (MW as Window)?.IsVisible == true,
+                    panelOpen = MW.Main?.ToolBar.Visibility == Visibility.Visible
+                });
+                await output.WriteLineAsync(JsonSerializer.Serialize(new { command, ok = result.ok, error = result.error,
+                    visible = state.visible, panelOpen = state.panelOpen }));
             }
             catch (Exception error)
             {
@@ -127,6 +132,7 @@ public sealed class RingoPlugin : MainPlugin
         switch (command)
         {
             case "PING": return (true, null);
+            case "STATUS": return (true, null);
             case "SUMMON":
                 if (window is null) return (false, "window_unavailable");
                 window.Show();

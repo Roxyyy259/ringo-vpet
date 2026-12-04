@@ -2,10 +2,18 @@ import argparse
 from pathlib import Path
 import sys
 import signal
+import os
+
+# Conda's ICU DLL exports version-suffixed symbols that the PyQt6 wheel cannot
+# use. Load the Windows ICU first so QtCore resolves the system DLL instead.
+if sys.platform == "win32" and (Path(sys.base_prefix) / "conda-meta").is_dir():
+    import ctypes
+
+    ctypes.WinDLL(str(Path(os.environ["SystemRoot"]) / "System32" / "icuuc.dll"))
+
 from PyQt6.QtCore import QTimer, QUrl
 from PyQt6.QtGui import QGuiApplication, QFont
 from PyQt6.QtQml import QQmlApplicationEngine, qmlRegisterType
-import os
 from ring.runtime.engine import Engine
 from ring.ui.bridge import Bridge
 from ring.ui.trace import Trace

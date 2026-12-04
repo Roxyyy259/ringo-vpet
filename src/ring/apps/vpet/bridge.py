@@ -10,7 +10,7 @@ from typing import Any
 RINGO_ADDRESS = ("127.0.0.1", 17888)
 VPET_ADDRESS = ("127.0.0.1", 17889)
 COMMANDS = frozenset({
-    "PING",
+    "PING", "STATUS",
     "SUMMON", "FAREWELL", "STUDY", "MOVE_START", "MOVE_DELTA", "MOVE_END",
     "PLAY_DEAD", "PET", "FEED", "PANEL_TOGGLE", "PANEL_NEXT", "PANEL_PREV",
 })
