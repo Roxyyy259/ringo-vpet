@@ -10,7 +10,7 @@ from .control import Controller
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Ringo to Steam VPet bridge")
+    parser = argparse.ArgumentParser(description="Ringo to VPet bridge")
     sub = parser.add_subparsers(dest="mode", required=True)
     send = sub.add_parser("send", help="send one manual VPet command")
     send.add_argument("command", choices=sorted(COMMANDS))

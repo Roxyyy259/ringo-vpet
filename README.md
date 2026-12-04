@@ -1,5 +1,7 @@
 # Ringo 实验室 · 使用说明
 
+Windows 桌宠功能的独立版构建、安装及动作测试见 [Ringo VPet 插件说明](vpet_plugin/README.md)。
+
 本版本仅支持 **Ringo**，包含设备连接、固件烧录、Ringo 实验室和设置。随包提供 **`ringo-v1-2.0.2.public_dev.zip`** 固件。请按下面的顺序先升级固件，再使用实验室。
 
 这是 Python 源码发行包，需要 Python 3.12+、uv、图形桌面和系统蓝牙权限。首次安装依赖需要联网，不需要下载识别模型。

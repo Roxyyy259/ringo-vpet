@@ -14,4 +14,3 @@ firmware_release/
 dotnet-install.ps1
 vpet_plugin/bin/
 vpet_plugin/obj/
-vpet_plugin/package/RingoVPet

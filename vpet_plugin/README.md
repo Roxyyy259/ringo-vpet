@@ -2,18 +2,31 @@
 
 本插件匹配当前 Steam 版 VPet 的 .NET 10 接口。它在 `127.0.0.1:17889` 接收一行一个 JSON 指令，返回 `command`、`ok` 和 `error`。只允许本机连接。手势识别器尚未接入，先用命令行逐项验证。
 
-## 编译与安装
+## Windows x64 独立版
 
-在 Windows 上安装 .NET 10 SDK。
-
-确认已安装 VPet，将下方路径替换为自己的 VPet 安装目录，然后在项目根目录运行：
+在项目根目录打开 PowerShell。负责打包的人需要 .NET 10 SDK 和网络连接：
 
 ```powershell
-dotnet build .\vpet_plugin\VPet.Ringo.csproj -p:VPetInstallDir='D:\steam\steamapps\common\VPet'
-.\vpet_plugin\install.ps1 -VPetDir 'D:\steam\steamapps\common\VPet'
+.\vpet_plugin\setup-standalone.ps1 -OutputDir "$env:USERPROFILE\Downloads\RingoVPet-Standalone"
 ```
 
-重启 VPet，在游戏设置的 MOD 页面找到 `RingoVPet`。代码插件未签名，首次加载需在 VPet 中手动允许该 MOD；不要修改游戏的全局安全设置。启动后检查 `127.0.0.1:17889` 是否可连接。
+便携 SDK 可以用 `-Dotnet` 指定 `dotnet.exe` 的完整路径。首次构建会下载固定版本的上游源码和桌宠素材，下载体积较大。构建完成后，保留整个输出文件夹，直接运行里面的 `VPet-Simulator.Windows.exe`。输出包含 Windows x64 .NET 运行时，使用者无需另装 SDK，也无需安装或登录 Steam。
+
+独立版内置 Ringo 动作桥接，启动后即可用下面的 `PING` 和 `PET` 命令测试。独立版使用自己的目录和设置，测试时请退出其他 VPet 实例，避免同时占用桥接端口。
+
+桌宠程序与内置素材来自 [VPet 上游项目](https://github.com/LorisYounger/VPet)。动画和图片版权归虚拟主播模拟器制作组。课堂使用和免费分发请保留安装目录里的来源与授权说明。
+
+## 已安装的 VPet
+
+已有兼容的 .NET 10 版 VPet 时，也可以直接针对它编译和安装插件。把示例路径换成包含 VPet 程序和 `mod` 文件夹的实际目录：
+
+```powershell
+$vpetDir = 'C:\Apps\VPet'
+dotnet build .\vpet_plugin\VPet.Ringo.csproj "-p:VPetInstallDir=$vpetDir"
+.\vpet_plugin\install.ps1 -VPetDir $vpetDir
+```
+
+这条安装路径使用 MOD。在 VPet 的 MOD 页面启用并单独允许 `RingoVPet`，然后重启 VPet。
 
 ## 手动验收
 
