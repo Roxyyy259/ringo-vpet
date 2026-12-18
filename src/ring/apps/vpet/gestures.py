@@ -27,13 +27,13 @@ def valid_sample(item):
         return None
 
 
-def feature(samples):
-    """Resample one 0.8 s window; return orientation-resistant and signed features."""
+def feature(samples, window=WINDOW):
+    """Resample one ``window``-long window; return orientation-resistant and signed features."""
     times = np.asarray([x[0] for x in samples], dtype=float)
     values = np.asarray([x[1] for x in samples], dtype=float)
-    if len(times) < 12 or np.any(np.diff(times) <= 0) or times[-1] - times[0] < WINDOW * .7:
+    if len(times) < 12 or np.any(np.diff(times) <= 0) or times[-1] - times[0] < window * .7:
         return None
-    grid = np.linspace(times[-1] - WINDOW, times[-1], int(RATE * WINDOW))
+    grid = np.linspace(times[-1] - window, times[-1], int(round(RATE * window)))
     if grid[0] < times[0]:
         return None
     x = np.column_stack([np.interp(grid, times, values[:, i]) for i in range(6)])
@@ -78,9 +78,13 @@ class Model:
 
     @classmethod
     def load(cls, path):
-        if Path(path).suffix == ".joblib":
+        suffix = Path(path).suffix
+        if suffix == ".joblib":
             from .tree import TreeModel
             return TreeModel.load(path)
+        if suffix == ".npz":
+            from .dl import NumpyModel
+            return NumpyModel.load(path)
         p = json.loads(Path(path).read_text(encoding="utf-8"))
         if p.get("version") != 1:
             raise ValueError("unsupported model version")
@@ -90,8 +94,21 @@ class Model:
 
 
 class StreamRecognizer:
-    def __init__(self, model):
+    """Poll the model, debounce the label, then emit at most one event per action.
+
+    ``inference_interval`` is how often the live window is scored; it also bounds
+    the CPU cost, because a forward pass is the only expensive step.  ``debounce``
+    is how long the same non-negative label has to survive before it becomes an
+    event.  Those two set the floor of the prompt-to-event latency -- the window
+    always ends at the newest sample, so a shorter ``window`` buys compute and
+    gesture visibility, not latency.
+    """
+
+    def __init__(self, model, *, inference_interval=.05, debounce=.05):
         self.model = model
+        self.window = float(getattr(model, "window", WINDOW))
+        self.inference_interval = float(inference_interval)
+        self.debounce = float(debounce)
         self.samples = deque()
         self.last_label = "negative"
         self.last_event = -float('inf')
@@ -114,12 +131,14 @@ class StreamRecognizer:
             self.pending_label = "negative"
             self.last_inference = -float('inf')
         self.samples.append(sample)
-        while self.samples and self.samples[0][0] < t - WINDOW - .1:
+        while self.samples and self.samples[0][0] < t - self.window - .1:
             self.samples.popleft()
-        if t - self.last_inference < .05:
+        if t - self.last_inference < self.inference_interval:
             return None
         self.last_inference = t
-        label, confidence = self.model.predict(feature(self.samples))
+        prepare = getattr(self.model, "prepare", None)
+        label, confidence = self.model.predict(
+            prepare(self.samples) if prepare else feature(self.samples))
         if label not in LABELS or label == "negative":
             self.last_label = label
             self.pending_label = label
@@ -127,7 +146,7 @@ class StreamRecognizer:
         if label != self.pending_label:
             self.pending_label, self.pending_since = label, t
             return None
-        if t - self.pending_since < .05:
+        if t - self.pending_since < self.debounce:
             return None
         if label == self.last_label or t - self.last_event < self.model.cooldown:
             return None

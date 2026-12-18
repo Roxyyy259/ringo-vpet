@@ -1,15 +1,21 @@
 """Manual VPet command and Ringo connection diagnostics."""
 import argparse
 import json
+import sys
 import time
 
 from .bridge import COMMANDS, VPetSession, ringo_messages, send_command
 from .dataset import collect, train
-from .gestures import LABELS, Model, StreamRecognizer
+from .gestures import LABELS, RATE, Model, StreamRecognizer
 from .control import Controller
 
 
 def main() -> int:
+    # ``demo`` forwards its own flags (and its own --help) to ring.apps.vpet.demo,
+    # so it is dispatched before argparse sees them.
+    if sys.argv[1:2] == ["demo"]:
+        from .demo import main as demo_main
+        return demo_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description="Ringo to VPet bridge")
     sub = parser.add_subparsers(dest="mode", required=True)
     send = sub.add_parser("send", help="send one manual VPet command")
@@ -37,11 +43,64 @@ def main() -> int:
     training.add_argument("model")
     training.add_argument("report")
     training.add_argument("--test-session")
+    training.add_argument("--train-on-validation", action="store_true",
+                          help="tune the threshold with a model that has already seen the validation session")
     tree_training = sub.add_parser("train-tree", help="fit optional ExtraTrees classifier")
     tree_training.add_argument("folder")
     tree_training.add_argument("model")
     tree_training.add_argument("report")
     tree_training.add_argument("--test-session")
+    tree_training.add_argument("--train-on-validation", action="store_true",
+                               help="tune the threshold with an estimator that has already seen the validation session")
+    dl_training = sub.add_parser("train-dl",
+                                 help="train and evaluate the convolutional classifier")
+    dl_training.add_argument("folder")
+    dl_training.add_argument("model")
+    dl_training.add_argument("report")
+    dl_training.add_argument("--test-session")
+    dl_training.add_argument("--epochs", type=int, default=60)
+    dl_training.add_argument("--seed", type=int, default=0)
+    dl_training.add_argument("--rate", type=int, default=RATE,
+                             help="resampling rate for the raw window ablation")
+    dl_training.add_argument("--no-features", action="store_true",
+                             help="ablation: drop the hand-crafted feature branch")
+    dl_training.add_argument("--no-detrend", action="store_true",
+                             help="ablation: keep the ring's resting orientation")
+    dl_training.add_argument("--no-augment", action="store_true",
+                             help="ablation: train without the augmentation pass")
+    dl_training.add_argument("--align-gravity", action="store_true",
+                             help="rotate each window so the resting direction is +Z")
+    dl_training.add_argument("--train-on-validation", action="store_true",
+                             help="let the weights see the validation session too")
+    dl_training.add_argument("--rotation-augmentation", type=float,
+                             help="augmentation rotation in degrees (default 12)")
+    dl_training.add_argument("--gate-objective", choices=("protocol", "safe-recall"),
+                             default="protocol",
+                             help="threshold/margin selection objective")
+    dl_training.add_argument("--retired-as-negative", action="store_true",
+                             help="train on retired labels (pet, ...) as hard negatives")
+    dl_training.add_argument("--retired-repeat", type=int, default=1,
+                             help="repeat those retired windows this many times in fitting")
+    dl_training.add_argument("--mine-negatives", type=float, default=0.0,
+                             help="fraction of the most gesture-like negative windows to repeat")
+    dl_training.add_argument("--mine-repeat", type=int, default=4,
+                             help="how many times each mined window enters the fitting pool")
+    dl_training.add_argument("--mine-from", choices=("fitting", "validation"), default="fitting",
+                             help="which split the mined negatives are scored on")
+    dl_training.add_argument("--mine-at", type=int, default=None,
+                             help="epoch of the mining round (default: a sixth of --epochs)")
+    dl_training.add_argument("--window", type=float, default=0.8,
+                             help="window length in seconds (default 0.8); shorter means "
+                                  "less fill latency and less compute")
+    dl_training.add_argument("--deploy", action="store_true",
+                             help="train the shipped model on every session (nothing held out); "
+                                  "requires --threshold and --margin")
+    dl_training.add_argument("--threshold", type=float, default=None,
+                             help="softmax confidence gate (required with --deploy)")
+    dl_training.add_argument("--margin", type=float, default=None,
+                             help="runner-up margin gate (required with --deploy)")
+    dl_training.add_argument("--verbose", action="store_true")
+    sub.add_parser("demo", help="live gesture demo window (PyQt6); see 'demo --help'")
     recognize = sub.add_parser("recognize", help="recognize live gestures")
     recognize.add_argument("model")
     recognize.add_argument("--ring", required=True)
@@ -49,6 +108,11 @@ def main() -> int:
     recognize.add_argument("--move-speed", type=float, default=90,
                            help="maximum tilt-driven movement in pixels per second")
     recognize.add_argument("--tilt-dead-zone", type=float, default=.12)
+    recognize.add_argument("--inference-interval", type=float, default=.05,
+                           help="seconds between two live window scores (default .05); this is "
+                                "the latency knob and the CPU knob at the same time")
+    recognize.add_argument("--debounce", type=float, default=.05,
+                           help="seconds the same label must survive before it fires (default .05)")
     args = parser.parse_args()
     try:
         if args.mode == "collect":
@@ -59,22 +123,56 @@ def main() -> int:
             return 0
         if args.mode == "train":
             print(json.dumps(train(args.folder, args.model, args.report,
-                                   test_session=args.test_session), ensure_ascii=False))
+                                   test_session=args.test_session,
+                                   train_on_validation=args.train_on_validation),
+                             ensure_ascii=False))
             return 0
         if args.mode == "train-tree":
             from .tree import train_tree
             result = train_tree(args.folder, args.model, args.report,
-                                test_session=args.test_session)
+                                test_session=args.test_session,
+                                train_on_validation=args.train_on_validation)
             print(json.dumps({k: result[k] for k in ("algorithm", "threshold", "approved")},
                              ensure_ascii=False))
+            return 0
+        if args.mode == "train-dl":
+            from .dl import train_dl
+            report = train_dl(args.folder, args.model, args.report,
+                              test_session=args.test_session, epochs=args.epochs,
+                              seed=args.seed, rate=args.rate, detrend=not args.no_detrend,
+                              use_features=not args.no_features,
+                              augment_training=not args.no_augment,
+                              align_gravity=args.align_gravity,
+                              train_on_validation=args.train_on_validation,
+                              rotation_augmentation=args.rotation_augmentation,
+                              gate_objective=args.gate_objective,
+                              retired_as_negative=args.retired_as_negative,
+                              retired_repeat=args.retired_repeat,
+                              mine_negatives=args.mine_negatives,
+                              mine_repeat=args.mine_repeat,
+                              mine_from=args.mine_from,
+                              mine_at=args.mine_at,
+                              window=args.window,
+                              deploy=args.deploy, threshold=args.threshold, margin=args.margin,
+                              verbose=args.verbose)
+            print(json.dumps({k: report[k] for k in ("deploy", "test_session", "threshold",
+                                                     "precision", "recall",
+                                                     "false_positives_on_negative",
+                                                     "approved")}, ensure_ascii=False))
             return 0
         if args.mode == "recognize":
             if not 0 < args.move_speed <= 500 or not 0 <= args.tilt_dead_zone < 1:
                 raise ValueError("invalid movement calibration")
             model = Model.load(args.model)
-            if not args.observe_only and not model.approved:
+            if not args.observe_only and not (model.approved
+                                              or getattr(model, "deploy", False)):
                 raise ValueError("model has not passed the offline acceptance gate; use --observe-only")
-            recognizer = StreamRecognizer(model)
+            if getattr(model, "deploy", False) and not model.approved:
+                print("warning: deployment model trained on every session, so no held-out "
+                      "evaluation exists and the offline gate was never applied; the known "
+                      "risk is the runtime false-trigger rate", file=sys.stderr)
+            recognizer = StreamRecognizer(model, inference_interval=args.inference_interval,
+                                          debounce=args.debounce)
             if args.observe_only:
                 for item in ringo_messages(ring_address=args.ring):
                     event = recognizer.push(item)
