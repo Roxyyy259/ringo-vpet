@@ -148,7 +148,8 @@ class StreamRecognizer:
             return None
         if t - self.pending_since < self.debounce:
             return None
-        if label == self.last_label or t - self.last_event < self.model.cooldown:
+        # A release must never be blocked by the lift event's global cooldown.
+        if label == self.last_label or (label != "release" and t - self.last_event < self.model.cooldown):
             return None
         self.last_label, self.last_event = label, t
         return dict(label=label, timestamp=t, confidence=confidence, phase="start")

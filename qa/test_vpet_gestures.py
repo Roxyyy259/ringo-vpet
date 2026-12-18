@@ -59,6 +59,35 @@ class GestureTests(unittest.TestCase):
                          ["STATUS", "SUMMON", "STATUS", "FAREWELL", "MOVE_START", "MOVE_END"])
         self.assertFalse(control.moving)
 
+    def test_all_supported_gestures_dispatch(self):
+        session = FakeSession()
+        control = Controller(session)
+        for label in ("wave", "tap", "dead", "snap", "lift", "release"):
+            control.event(dict(label=label))
+        self.assertEqual([command for command, _ in session.commands],
+                         ["STATUS", "SUMMON", "STUDY", "PLAY_DEAD", "FEED",
+                          "MOVE_START", "MOVE_END"])
+
+    def test_release_bypasses_lift_cooldown(self):
+        class SequenceModel:
+            cooldown = .8
+
+            def predict(self, vector):
+                return ("lift" if vector[0] < .5 else "release"), 1.0
+
+        recognizer = StreamRecognizer(SequenceModel(), inference_interval=.01,
+                                      debounce=0)
+        # A small synthetic window keeps this test focused on event timing.
+        from unittest.mock import patch
+        with patch("ring.apps.vpet.gestures.feature", side_effect=lambda samples: [samples[-1][0]]):
+            events = []
+            for t in (.1, .2, .3, .4, .5, .6):
+                event = recognizer.push(dict(type="imu", timestamp=t,
+                                             acc=[0, 0, 9.8], gyr=[0, 0, 0]))
+                if event:
+                    events.append(event["label"])
+        self.assertEqual(events, ["lift", "release"])
+
 
 if __name__ == "__main__":
     unittest.main()

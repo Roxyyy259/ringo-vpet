@@ -1210,6 +1210,9 @@ click = [
 density = [
     { name = "ai-edge-litert" },
 ]
+dl = [
+    { name = "torch" },
+]
 handwriting = [
     { name = "torch" },
 ]
@@ -1229,9 +1232,10 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'vpet'", specifier = ">=1.5,<2" },
     { name = "smpclient", extras = ["ble"], specifier = ">=7,<8" },
     { name = "torch", marker = "extra == 'click'", specifier = ">=2.6,<3" },
+    { name = "torch", marker = "extra == 'dl'", specifier = ">=2.6,<3" },
     { name = "torch", marker = "extra == 'handwriting'", specifier = ">=2.6,<3" },
 ]
-provides-extras = ["vpet", "density", "handwriting", "click"]
+provides-extras = ["vpet", "dl", "density", "handwriting", "click"]
 
 [[package]]
 name = "scikit-learn"
