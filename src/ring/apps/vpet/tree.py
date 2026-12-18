@@ -85,7 +85,7 @@ def evaluate(estimator, trials, threshold):
                            for label in LABELS}, rows=rows)
 
 
-def train_tree(folder, model_path, report_path, *, test_session=None):
+def train_tree(folder, model_path, report_path, *, test_session=None, train_on_validation=False):
     trials = load_trials(folder)
     sessions = sorted({t["session"] for t in trials})
     if len(sessions) < 3:
@@ -96,8 +96,9 @@ def train_tree(folder, model_path, report_path, *, test_session=None):
     development = [t for t in trials if t["session"] != held]
     test = [t for t in trials if t["session"] == held]
     validation_session = sorted({t["session"] for t in development})[-1]
-    fitting = [t for t in development if t["session"] != validation_session]
     validation = [t for t in development if t["session"] == validation_session]
+    fitting = (development if train_on_validation
+               else [t for t in development if t["session"] != validation_session])
     if any({t["label"] for t in group} != set(LABELS)
            for group in (fitting, validation)) or not test:
         raise ValueError("training and validation sessions need every label")
@@ -120,9 +121,12 @@ def train_tree(folder, model_path, report_path, *, test_session=None):
                       and test_metrics["negative_minutes"] >= 10)
     report = dict(algorithm="extra_trees", threshold=threshold,
                   validation_session=validation_session, test_session=held,
+                  train_on_validation=train_on_validation,
                   validation=validation_metrics, test=test_metrics,
                   approved=model.approved,
-                  note="Trial-level precision/recall; negative false positives count nonoverlapping windows. Live event testing remains required.")
+                  note="Trial-level precision/recall; negative false positives count nonoverlapping windows. Live event testing remains required."
+                       + (" Threshold grid tuned with an estimator that had seen the validation session."
+                          if train_on_validation else ""))
     model.save(model_path)
     Path(report_path).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report

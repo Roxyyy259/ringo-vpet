@@ -42,7 +42,7 @@ def collect(path, *, label, session, ring, duration, wearing, prepare=3):
     return count
 
 
-def load_trials(folder):
+def load_trials(folder, *, skipped=None):
     trials = []
     for path in sorted(Path(folder).glob("*.jsonl")):
         with path.open(encoding="utf-8") as f:
@@ -94,7 +94,11 @@ def load_trials(folder):
             if fallback is not None:
                 vectors.append(fallback)
         if not vectors:
-            raise ValueError(f"trial shorter than usable window: {path}")
+            # A device hiccup can truncate a recording below one usable window.
+            # Keep the rest of the session instead of failing the whole run.
+            if skipped is not None:
+                skipped.append(str(path))
+            continue
         trials.append(dict(path=str(path), session=meta["session"], label=meta["label"],
                            vectors=vectors, candidates=[v for _, _, v in candidates] if candidates else vectors,
                            duration=times[-1] - times[0],
@@ -119,8 +123,9 @@ def predict_trial(model, trial):
     return label, predictions
 
 
-def train(folder, model_path, report_path, *, test_session=None):
-    trials = load_trials(folder)
+def train(folder, model_path, report_path, *, test_session=None, train_on_validation=False):
+    skipped = []
+    trials = load_trials(folder, skipped=skipped)
     sessions = sorted({t["session"] for t in trials})
     if len(sessions) < 3:
         raise ValueError("need at least three complete recording sessions")
@@ -133,8 +138,12 @@ def train(folder, model_path, report_path, *, test_session=None):
     if classes != set(LABELS) or not test:
         raise ValueError("training needs every label and test needs at least one trial")
     validation_session = sorted({t["session"] for t in development})[-1]
-    fitting = [t for t in development if t["session"] != validation_session]
     validation = [t for t in development if t["session"] == validation_session]
+    # ``train_on_validation`` mirrors the deep-learning flag of the same name:
+    # the threshold grid then sees a model that already knows the validation
+    # session, so only the held-out numbers stay honest.
+    fitting = (development if train_on_validation
+               else [t for t in development if t["session"] != validation_session])
     if {t["label"] for t in fitting} != set(LABELS) or {t["label"] for t in validation} != set(LABELS):
         raise ValueError("every label needs trials in at least three sessions")
     best = None
@@ -162,12 +171,16 @@ def train(folder, model_path, report_path, *, test_session=None):
     fn = sum(a != b and a != "negative" for a, b in pairs)
     report = dict(test_session=held, validation_session=validation_session,
                   test_labels=sorted({t["label"] for t in test}),
+                  skipped_trials=skipped,
+                  train_on_validation=train_on_validation,
                   threshold=model.threshold, precision=tp / max(tp + fp, 1),
                   recall=tp / max(tp + fn, 1), confusion=results,
                   negative_minutes=sum(t["duration"] for t in test if t["label"] == "negative") / 60,
                   false_positives_on_negative=sum(p != "negative" for r in results
                       if r["expected"] == "negative" for p in r["predictions"]),
-                  note="Positive metrics are per trial; negative safety count is per nonoverlapping window. Live event latency and false triggers still require measurement.")
+                  note="Positive metrics are per trial; negative safety count is per nonoverlapping window. Live event latency and false triggers still require measurement."
+                       + (" Threshold grid tuned with a model that had seen the validation session."
+                          if train_on_validation else ""))
     report["per_label"] = {
         label: dict(correct=sum(a == b == label for a, b in pairs),
                     missed=sum(a == label and b != label for a, b in pairs),
