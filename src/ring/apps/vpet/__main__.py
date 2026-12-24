@@ -7,7 +7,7 @@ import time
 from .bridge import COMMANDS, VPetSession, live_ringo_messages, ringo_messages, send_command
 from .dataset import collect, train
 from .gestures import LABELS, RATE, Model, StreamRecognizer
-from .control import Controller, VPetCommandError
+from .control import CalibratedMovement, Controller, VPetCommandError
 
 
 def main() -> int:
@@ -108,6 +108,8 @@ def main() -> int:
     recognize.add_argument("--move-speed", type=float, default=90,
                            help="maximum tilt-driven movement in pixels per second")
     recognize.add_argument("--tilt-dead-zone", type=float, default=.12)
+    recognize.add_argument("--direction-calibration", help="四向平移校准记录")
+    recognize.add_argument("--move-step", type=float, default=160, help="校准平移的最大单步像素数")
     recognize.add_argument("--inference-interval", type=float, default=.05,
                            help="seconds between two live window scores (default .05); this is "
                                 "the latency knob and the CPU knob at the same time")
@@ -161,6 +163,8 @@ def main() -> int:
                                                      "approved")}, ensure_ascii=False))
             return 0
         if args.mode == "recognize":
+            if not 1 <= args.move_step <= 800:
+                raise ValueError("平移步长必须在 1 到 800 像素之间")
             if not 0 < args.move_speed <= 500 or not 0 <= args.tilt_dead_zone < 1:
                 raise ValueError("invalid movement calibration")
             model = Model.load(args.model)
@@ -184,8 +188,11 @@ def main() -> int:
                         print(json.dumps(event, ensure_ascii=False), flush=True)
             else:
                 with VPetSession() as session:
+                    movement = (CalibratedMovement(args.direction_calibration)
+                                if args.direction_calibration else None)
                     controller = Controller(session, speed=args.move_speed,
-                                            dead_zone=args.tilt_dead_zone)
+                                            dead_zone=args.tilt_dead_zone,
+                                            movement=movement, step=args.move_step)
                     next_ping = time.monotonic()
                     try:
                         for item in live_ringo_messages(args.ring):

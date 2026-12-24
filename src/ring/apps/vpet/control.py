@@ -1,11 +1,68 @@
 """Translate debounced gesture events to VPet commands."""
 import time
+import json
+from collections import deque
 
 import numpy as np
 
 from .bridge import VPetSession
 
 COMMAND = {"tap": "STUDY", "dead": "PLAY_DEAD", "snap": "FEED"}
+
+class CalibratedMovement:
+    def __init__(self, path):
+        directions = {"左": (-1, 0), "右": (1, 0), "上": (0, -1), "下": (0, 1)}
+        vectors, targets = [], []
+        seen = set()
+        with open(path, encoding="utf-8") as source:
+            for line in source:
+                trial = json.loads(line)
+                if trial["prediction"] is not None:
+                    continue
+                baseline = np.median([r["acc"] for r in trial["baseline"]], axis=0)
+                linear = np.array([r["acc"] for r in trial["motion"]]) - baseline
+                smooth = np.stack([np.convolve(a, np.ones(15) / 15, "same") for a in linear.T], axis=1)
+                onset = np.flatnonzero(np.linalg.norm(smooth, axis=1) > .8)
+                if onset.size:
+                    v = smooth[onset[0]:onset[0] + 18].mean(axis=0)
+                    vectors.append(v / max(np.linalg.norm(v), 1e-9))
+                    targets.append(directions[trial["target"]])
+                    seen.add(trial["target"])
+        if seen != directions.keys():
+            raise ValueError("移动校准需要上、下、左、右四组有效样本")
+        x = np.asarray(vectors)
+        self.projection = np.linalg.solve(x.T @ x + .15 * np.eye(3), x.T @ targets)
+        self.reset()
+
+    def reset(self):
+        self.baseline = deque(maxlen=60)
+        self.window = deque(maxlen=12)
+        self.onset = []
+        self.resume_at = 0.
+
+    def update(self, acc, stamp):
+        if stamp < self.resume_at:
+            return None
+        if len(self.baseline) < self.baseline.maxlen:
+            self.baseline.append(acc)
+            return None
+        self.window.append(acc)
+        if len(self.window) < self.window.maxlen:
+            return None
+        v = np.mean(self.window, axis=0) - np.median(self.baseline, axis=0)
+        strength = np.linalg.norm(v)
+        if not self.onset and strength < .8:
+            return None
+        self.onset.append(v)
+        if len(self.onset) < 18:
+            return None
+        # 一次起势只产生一段位移，避免把同一次减速当成反向操作。
+        v = np.mean(self.onset, axis=0)
+        self.reset()
+        self.resume_at = stamp + .55
+        screen = v @ self.projection / max(np.linalg.norm(v), 1e-9)
+        length = np.linalg.norm(screen)
+        return screen / max(1., length) if length >= .25 else None
 
 
 class VPetCommandError(RuntimeError):
@@ -17,10 +74,12 @@ class VPetCommandError(RuntimeError):
 
 
 class Controller:
-    def __init__(self, session: VPetSession, *, speed=90, dead_zone=.12):
+    def __init__(self, session: VPetSession, *, speed=90, dead_zone=.12, movement=None, step=160):
         self.session = session
         self.speed = speed
         self.dead_zone = dead_zone
+        self.movement = movement
+        self.step = step
         self.moving = False
         self.last_sample = None
         self.last_tick = None
@@ -67,6 +126,14 @@ class Controller:
         if acc.shape != (3,) or not np.isfinite(acc).all():
             self.end_move()
             return
+        if self.movement is not None:
+            offset = self.movement.update(acc, now)
+            if offset is not None:
+                dx, dy = offset * self.step
+                count = max(1, int(np.ceil(max(abs(dx), abs(dy)) / 80)))
+                for _ in range(count):
+                    self.send_delta(dx / count, dy / count)
+            return
         norm = np.linalg.norm(acc)
         if norm < 2:
             return
@@ -81,19 +148,24 @@ class Controller:
         delta[np.abs(delta) < self.dead_zone] = 0
         dx, dy = np.clip(delta * self.speed * dt, -80, 80)
         if dx or dy:
-            try:
-                self.send("MOVE_DELTA", dx=float(dx), dy=float(dy))
-            except VPetCommandError as error:
-                if error.reason == "move_not_started":
-                    # 桌宠已经结束拖动，同步本地状态。
-                    self.reset_move()
-                raise
+            self.send_delta(dx, dy)
+
+    def send_delta(self, dx, dy):
+        try:
+            self.send("MOVE_DELTA", dx=float(dx), dy=float(dy))
+        except VPetCommandError as error:
+            if error.reason == "move_not_started":
+                # 桌宠已经结束拖动，同步本地状态。
+                self.reset_move()
+            raise
 
     def reset_move(self):
         self.moving = False
         self.neutral = None
         self.last_tick = None
         self.last_sample = None
+        if self.movement is not None:
+            self.movement.reset()
 
     def end_move(self):
         if self.moving:
