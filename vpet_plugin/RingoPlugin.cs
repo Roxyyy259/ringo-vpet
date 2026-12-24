@@ -143,9 +143,10 @@ public sealed class RingoPlugin : MainPlugin
     {
         var save = MW.Core.Save;
         if (save is null) return;
-        // 原版生病阈值最高为 30，保留其他状态变化。
-        save.Health = Math.Max(save.Health, 35);
-        if (save.Mode == IGameSave.ModeType.Ill)
+        // 健康偏低或心情偏低都会显示低落表情，维持普通待机所需的下限。
+        save.Health = Math.Max(save.Health, 65);
+        save.Feeling = Math.Max(save.Feeling, save.FeelingMax * .60);
+        if (save.Mode is IGameSave.ModeType.Ill or IGameSave.ModeType.PoorCondition)
             save.Mode = save.CalMode();
     }
 
@@ -208,8 +209,13 @@ public sealed class RingoPlugin : MainPlugin
                 main.WorkList(out work, out study, out play);
                 var task = study.FirstOrDefault(x => x.Type == Work.WorkType.Study);
                 if (task is null) return (false, "no_study_task");
-                if (main.State == Main.WorkingState.Work && main.NowWork?.Name == task.Name)
+                if (main.State == Main.WorkingState.Work && main.NowWork?.Type == Work.WorkType.Study)
+                {
+                    // 正在学习时用原版停止流程收尾并返回待机。
+                    if (main.WorkTimer is null) return (false, "study_stop_unavailable");
+                    main.WorkTimer.Stop(main.DisplayNomal, WorkTimer.FinishWorkInfo.StopReason.MenualStop);
                     return (true, null);
+                }
                 return main.StartWork(task) ? (true, null) : (false, "study_unavailable");
             case "MOVE_START":
                 if (window?.IsVisible != true) return (false, "pet_hidden");
@@ -234,7 +240,21 @@ public sealed class RingoPlugin : MainPlugin
                 EndMove();
                 return (true, null);
             case "PLAY_DEAD":
-                main.DisplaySleep(true);
+                // 按 VPet 当前状态切换，手动睡下后也可以用手势叫醒。
+                if (main.State == Main.WorkingState.Sleep)
+                {
+                    main.State = Main.WorkingState.Nomal;
+                    main.Display(GraphType.Sleep, AnimatType.C_End, main.DisplayNomal);
+                }
+                else if (main.State == Main.WorkingState.Work && main.WorkTimer is not null)
+                {
+                    main.WorkTimer.Stop(() => main.DisplaySleep(true),
+                        WorkTimer.FinishWorkInfo.StopReason.MenualStop);
+                }
+                else
+                {
+                    main.DisplaySleep(true);
+                }
                 return (true, null);
             case "PET":
                 main.DisplayTouchHead();
