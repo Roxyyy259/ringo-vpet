@@ -24,6 +24,9 @@ public sealed class RingoPlugin : MainPlugin
     private CancellationTokenSource? _stop;
     private Task? _server;
     private bool _moving;
+    private System.Windows.Threading.DispatcherTimer? _healthTimer;
+    private string? _transition;
+    private int _transitionId;
     private int _menuIndex;
 
     public RingoPlugin(IMainWindow window) : base(window) { }
@@ -32,6 +35,10 @@ public sealed class RingoPlugin : MainPlugin
     public override void GameLoaded()
     {
         if (_listener is not null) return;
+        KeepHealthy();
+        _healthTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _healthTimer.Tick += (_, _) => KeepHealthy();
+        _healthTimer.Start();
         _stop = new CancellationTokenSource();
         _listener = new TcpListener(IPAddress.Loopback, 17889);
         try
@@ -50,6 +57,9 @@ public sealed class RingoPlugin : MainPlugin
 
     public override void EndGame()
     {
+        _healthTimer?.Stop();
+        _healthTimer = null;
+        ++_transitionId;
         _stop?.Cancel();
         _listener?.Stop();
         _listener = null;
@@ -116,16 +126,58 @@ public sealed class RingoPlugin : MainPlugin
                 var dy = root.TryGetProperty("dy", out var y) ? y.GetDouble() : 0;
                 var result = MW.Dispatcher.Invoke(() => Execute(command, dx, dy));
                 var state = MW.Dispatcher.Invoke(() => new {
-                    visible = (MW as Window)?.IsVisible == true,
+                    visible = (MW as Window)?.IsVisible == true, transition = _transition,
                     panelOpen = MW.Main?.ToolBar.Visibility == Visibility.Visible
                 });
                 await output.WriteLineAsync(JsonSerializer.Serialize(new { command, ok = result.ok, error = result.error,
-                    visible = state.visible, panelOpen = state.panelOpen }));
+                    visible = state.visible, transition = state.transition, panelOpen = state.panelOpen }));
             }
             catch (Exception error)
             {
                 await output.WriteLineAsync(JsonSerializer.Serialize(new { command, ok = false, error = error.Message }));
             }
+        }
+    }
+
+    private void KeepHealthy()
+    {
+        var save = MW.Core.Save;
+        if (save is null) return;
+        // 原版生病阈值最高为 30，保留其他状态变化。
+        save.Health = Math.Max(save.Health, 35);
+        if (save.Mode == IGameSave.ModeType.Ill)
+            save.Mode = save.CalMode();
+    }
+
+    private void AnimateVisibility(Window window, Main main, bool show)
+    {
+        // 只复用出入场动画，保持窗口和桥接服务存活。
+        EndMove();
+        var id = ++_transitionId;
+        _transition = show ? "StartUP" : "Shutdown";
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        void Finish()
+        {
+            timer.Stop();
+            if (id != _transitionId || _transition is null) return;
+            _transition = null;
+            if (show) main.DisplayToNomal();
+            else window.Hide();
+        }
+        // 皮肤动画被打断时也要解除过渡状态，迟到的回调不能隐藏新窗口。
+        timer.Tick += (_, _) => Finish();
+        timer.Start();
+        try
+        {
+            if (show) window.Show();
+            main.Display(show ? GraphType.StartUP : GraphType.Shutdown, AnimatType.Single,
+                () => { window.Dispatcher.InvokeAsync(Finish); });
+        }
+        catch
+        {
+            timer.Stop();
+            _transition = null;
+            throw;
         }
     }
 
@@ -140,15 +192,16 @@ public sealed class RingoPlugin : MainPlugin
             case "STATUS": return (true, null);
             case "SUMMON":
                 if (window is null) return (false, "window_unavailable");
-                window.Show();
-                window.Visibility = Visibility.Visible;
+                if (_transition == "StartUP" || (window.IsVisible && _transition is null)) return (true, null);
+                AnimateVisibility(window, main, true);
                 return (true, null);
             case "FAREWELL":
                 if (window is null) return (false, "window_unavailable");
-                EndMove();
-                window.Hide();
+                if (_transition == "Shutdown" || !window.IsVisible) return (true, null);
+                AnimateVisibility(window, main, false);
                 return (true, null);
             case "STUDY":
+                KeepHealthy();
                 var work = new List<Work>();
                 var study = new List<Work>();
                 var play = new List<Work>();

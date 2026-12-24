@@ -8,6 +8,14 @@ from .bridge import VPetSession
 COMMAND = {"tap": "STUDY", "dead": "PLAY_DEAD", "snap": "FEED"}
 
 
+class VPetCommandError(RuntimeError):
+    """桌宠已收到命令，但当前状态不允许执行。"""
+
+    def __init__(self, command, reason):
+        super().__init__(f"VPet {command}: {reason}")
+        self.reason = reason
+
+
 class Controller:
     def __init__(self, session: VPetSession, *, speed=90, dead_zone=.12):
         self.session = session
@@ -21,12 +29,14 @@ class Controller:
     def send(self, command, **kwargs):
         result = self.session.send(command, **kwargs)
         if not result.get("ok"):
-            raise RuntimeError(f"VPet {command}: {result.get('error')}")
+            raise VPetCommandError(command, result.get("error"))
         return result
 
     def event(self, event):
         label = event["label"]
         if label == "wave":
+            if self.moving:
+                self.end_move()
             status = self.send("STATUS")
             if not isinstance(status.get("visible"), bool):
                 raise RuntimeError("VPet plugin lacks STATUS visibility; reinstall plugin")
@@ -71,15 +81,24 @@ class Controller:
         delta[np.abs(delta) < self.dead_zone] = 0
         dx, dy = np.clip(delta * self.speed * dt, -80, 80)
         if dx or dy:
-            self.send("MOVE_DELTA", dx=float(dx), dy=float(dy))
+            try:
+                self.send("MOVE_DELTA", dx=float(dx), dy=float(dy))
+            except VPetCommandError as error:
+                if error.reason == "move_not_started":
+                    # 桌宠已经结束拖动，同步本地状态。
+                    self.reset_move()
+                raise
+
+    def reset_move(self):
+        self.moving = False
+        self.neutral = None
+        self.last_tick = None
+        self.last_sample = None
 
     def end_move(self):
         if self.moving:
             try:
                 return self.send("MOVE_END")
             finally:
-                self.moving = False
-                self.neutral = None
-                self.last_tick = None
-                self.last_sample = None
+                self.reset_move()
         return None

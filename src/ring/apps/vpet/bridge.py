@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import socket
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -75,3 +76,24 @@ def ringo_messages(*, address: tuple[str, int] = RINGO_ADDRESS,
                 message = json.loads(raw)
                 if isinstance(message, dict):
                     yield message
+
+
+def live_ringo_messages(ring_address: str) -> Iterator[dict[str, Any]]:
+    """实时识别期间等待数据源恢复，直到用户主动停止。"""
+    waiting = False
+    while True:
+        try:
+            for message in ringo_messages(ring_address=ring_address):
+                if waiting and message.get("type") == "imu":
+                    yield {"type": "stream_resumed"}
+                    waiting = False
+                yield message
+        except OSError:
+            pass
+        if not waiting:
+            yield {"type": "stream_waiting"}
+            waiting = True
+        else:
+            # 等待期间仍让控制端定期保活。
+            yield {"type": "status", "rings": []}
+        time.sleep(.5)

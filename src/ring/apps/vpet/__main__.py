@@ -4,10 +4,10 @@ import json
 import sys
 import time
 
-from .bridge import COMMANDS, VPetSession, ringo_messages, send_command
+from .bridge import COMMANDS, VPetSession, live_ringo_messages, ringo_messages, send_command
 from .dataset import collect, train
 from .gestures import LABELS, RATE, Model, StreamRecognizer
-from .control import Controller
+from .control import Controller, VPetCommandError
 
 
 def main() -> int:
@@ -174,7 +174,11 @@ def main() -> int:
             recognizer = StreamRecognizer(model, inference_interval=args.inference_interval,
                                           debounce=args.debounce)
             if args.observe_only:
-                for item in ringo_messages(ring_address=args.ring):
+                for item in live_ringo_messages(args.ring):
+                    if item.get("type") == "stream_waiting":
+                        print("戒指推流中断，等待 Ring Studio 恢复连接。", file=sys.stderr, flush=True)
+                    elif item.get("type") == "stream_resumed":
+                        print("戒指推流已恢复。", flush=True)
                     event = recognizer.push(item)
                     if event:
                         print(json.dumps(event, ensure_ascii=False), flush=True)
@@ -182,9 +186,21 @@ def main() -> int:
                 with VPetSession() as session:
                     controller = Controller(session, speed=args.move_speed,
                                             dead_zone=args.tilt_dead_zone)
+                    next_ping = time.monotonic()
                     try:
-                        for item in ringo_messages(ring_address=args.ring):
+                        for item in live_ringo_messages(args.ring):
+                            # 戒指持续推流时，即使没有手势，也要保持桌宠连接。
+                            now = time.monotonic()
+                            if now >= next_ping:
+                                controller.send("PING")
+                                next_ping = time.monotonic() + 2
                             if item.get("type") != "imu":
+                                if item.get("type") == "stream_waiting":
+                                    controller.end_move()
+                                    recognizer.push(item)
+                                    print("戒指推流中断，等待 Ring Studio 恢复连接。", file=sys.stderr, flush=True)
+                                elif item.get("type") == "stream_resumed":
+                                    print("戒指推流已恢复。", flush=True)
                                 if item.get("type") == "status" and not any(
                                         r.get("address") == args.ring and r.get("connected") for r in item.get("rings", [])):
                                     controller.end_move()
@@ -192,9 +208,15 @@ def main() -> int:
                             event = recognizer.push(item)
                             if event:
                                 print(json.dumps(event, ensure_ascii=False), flush=True)
-                                controller.event(event)
+                                try:
+                                    controller.event(event)
+                                except VPetCommandError as error:
+                                    print(f"本次手势未执行，继续识别：{error}", file=sys.stderr, flush=True)
                             if controller.moving:
-                                controller.tick(item)
+                                try:
+                                    controller.tick(item)
+                                except VPetCommandError as error:
+                                    print(f"本次移动未执行，继续识别：{error}", file=sys.stderr, flush=True)
                     finally:
                         controller.end_move()
             return 0
